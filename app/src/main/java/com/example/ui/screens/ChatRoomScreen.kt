@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -1479,11 +1480,27 @@ private fun MediaBubbleContent(
         }
     }
 
+    val bubbleAspectRatio = remember(bitmap) {
+        val img = bitmap
+        if (img != null) {
+            MediaImportHelper.computeMediaBubbleAspectRatio(img.width, img.height)
+        } else {
+            4f / 3f
+        }
+    }
+    val bubbleWidthDp = remember(bubbleAspectRatio) {
+        if (bubbleAspectRatio < 1f) {
+            (280f * bubbleAspectRatio).coerceIn(156f, 232f).dp
+        } else {
+            232.dp
+        }
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(
             modifier = Modifier
-                .width(232.dp)
-                .heightIn(min = 148.dp, max = 216.dp)
+                .width(bubbleWidthDp)
+                .aspectRatio(bubbleAspectRatio)
                 .clip(RoundedCornerShape(12.dp))
                 .background(Color(0xFF1E293B)),
             contentAlignment = Alignment.Center

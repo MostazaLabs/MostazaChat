@@ -5,17 +5,18 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.ImageDecoder
 import android.graphics.Movie
+import android.graphics.SurfaceTexture
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
-import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import android.view.Surface as AndroidSurface
+import android.view.TextureView
 import android.view.View
 import android.widget.ImageView
-import android.widget.MediaController
 import android.widget.Toast
-import android.widget.VideoView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,6 +28,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -49,8 +51,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Forward5
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay5
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.ZoomIn
@@ -65,6 +70,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -72,6 +79,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -93,21 +102,26 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.R
 import com.example.data.model.FakeMessage
 import com.example.data.model.MessageType
 import com.example.data.model.SenderRole
 import com.example.media.MediaImportHelper
 import com.example.ui.components.InWindowModalSheet
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import kotlin.math.abs
 
 private enum class MediaSearchTab(val labelEs: String) {
@@ -146,10 +160,10 @@ fun MediaComposerDialog(
         value = withContext(Dispatchers.IO) {
             try {
                 if (isVideo) {
-                    val retriever = MediaMetadataRetriever()
+                    val retriever = android.media.MediaMetadataRetriever()
                     try {
                         retriever.setDataSource(context, uri)
-                        val frame = retriever.getFrameAtTime(400_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        val frame = retriever.getFrameAtTime(400_000L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                             ?: retriever.frameAtTime
                         frame?.asImageBitmap()
                     } finally {
@@ -185,7 +199,7 @@ fun MediaComposerDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(180.dp)
+                        .heightIn(min = 148.dp, max = 260.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(Color(0xFF0F172A)),
                     contentAlignment = Alignment.Center
@@ -195,8 +209,10 @@ fun MediaComposerDialog(
                         Image(
                             bitmap = bmp,
                             contentDescription = "Vista previa",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 148.dp, max = 260.dp)
                         )
                     } else {
                         Icon(
@@ -318,6 +334,64 @@ fun MediaViewerDialog(
         }
     }
 
+    val videoMetadata by produceState<Pair<Float?, ImageBitmap?>>(
+        initialValue = null to null,
+        message.id,
+        message.localMediaPath,
+        isVideo,
+        localFileExists
+    ) {
+        if (isVideo && localFileExists) {
+            value = MediaImportHelper.readVideoDisplayMetadata(message.localMediaPath)
+        }
+    }
+
+    val isLocalVideoPlayable = isVideo && localFileExists
+    var mediaPlayerRef by remember(message.id) { mutableStateOf<MediaPlayer?>(null) }
+    var videoAspectRatio by remember(message.id) { mutableFloatStateOf(0f) }
+    var isVideoPrepared by remember(message.id) { mutableStateOf(false) }
+    var isVideoPlaying by remember(message.id) { mutableStateOf(false) }
+    var videoDurationMs by remember(message.id) { mutableIntStateOf(0) }
+    var videoPositionMs by remember(message.id) { mutableIntStateOf(0) }
+    var isScrubbing by remember(message.id) { mutableStateOf(false) }
+    var scrubFraction by remember(message.id) { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(videoMetadata.first) {
+        val ratio = videoMetadata.first
+        if (ratio != null && ratio.isFinite() && ratio > 0f) {
+            videoAspectRatio = ratio
+        }
+    }
+
+    LaunchedEffect(isVideoPrepared, isVideoPlaying, isScrubbing, mediaPlayerRef) {
+        if (!isVideoPrepared || !isVideoPlaying) return@LaunchedEffect
+        while (isVideoPlaying) {
+            val mp = mediaPlayerRef
+            if (mp != null && !isScrubbing) {
+                runCatching {
+                    val pos = mp.currentPosition
+                    if (pos >= 0) videoPositionMs = pos
+                }
+            }
+            delay(200L)
+        }
+    }
+
+    val effectiveVideoRatio = remember(videoAspectRatio, videoMetadata.second, imageBitmap) {
+        when {
+            videoAspectRatio > 0f -> videoAspectRatio
+            videoMetadata.second != null -> {
+                val bmp = videoMetadata.second!!
+                bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()
+            }
+            imageBitmap != null -> {
+                val bmp = imageBitmap!!
+                bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()
+            }
+            else -> 9f / 16f
+        }
+    }
+
     var zoomScale by remember(message.id) { mutableStateOf(1f) }
     var panOffset by remember(message.id) { mutableStateOf(Offset.Zero) }
     var dismissOffset by remember(message.id) { mutableStateOf(Offset.Zero) }
@@ -328,6 +402,8 @@ fun MediaViewerDialog(
     }
     val backdropAlpha = (1f - dismissDragProgress * 0.55f).coerceIn(0.45f, 1f)
     val dismissScale = (1f - dismissDragProgress * 0.12f).coerceIn(0.88f, 1f)
+    val supportsZoom = !isVideo && (imageBitmap != null || (isGif && localFileExists))
+    val supportsSwipeDismiss = isLocalVideoPlayable || imageBitmap != null || (isGif && localFileExists)
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -422,30 +498,48 @@ fun MediaViewerDialog(
                         .onSizeChanged { viewerSize = it }
                         .testTag("media_viewer_viewport")
                         .then(
-                            if (!isVideo && (imageBitmap != null || (isGif && localFileExists))) {
+                            if (supportsSwipeDismiss) {
                                 Modifier
-                                    .pointerInput(message.id) {
+                                    .pointerInput(message.id, supportsZoom, isLocalVideoPlayable) {
                                         detectTapGestures(
+                                            onTap = {
+                                                if (isLocalVideoPlayable && isVideoPrepared) {
+                                                    val mp = mediaPlayerRef
+                                                    if (mp != null) {
+                                                        runCatching {
+                                                            if (mp.isPlaying) {
+                                                                mp.pause()
+                                                                isVideoPlaying = false
+                                                            } else {
+                                                                mp.start()
+                                                                isVideoPlaying = true
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            },
                                             onDoubleTap = { tap ->
-                                                dismissOffset = Offset.Zero
-                                                if (zoomScale > 1.05f) {
-                                                    zoomScale = 1f
-                                                    panOffset = Offset.Zero
-                                                } else {
-                                                    val targetScale = 2.5f
-                                                    val maxX = (viewerSize.width * (targetScale - 1f)) / 2f
-                                                    val maxY = (viewerSize.height * (targetScale - 1f)) / 2f
-                                                    val cx = viewerSize.width / 2f
-                                                    val cy = viewerSize.height / 2f
-                                                    val dx = ((cx - tap.x) * (targetScale - 1f)).coerceIn(-maxX, maxX)
-                                                    val dy = ((cy - tap.y) * (targetScale - 1f)).coerceIn(-maxY, maxY)
-                                                    zoomScale = targetScale
-                                                    panOffset = Offset(dx, dy)
+                                                if (supportsZoom) {
+                                                    dismissOffset = Offset.Zero
+                                                    if (zoomScale > 1.05f) {
+                                                        zoomScale = 1f
+                                                        panOffset = Offset.Zero
+                                                    } else {
+                                                        val targetScale = 2.5f
+                                                        val maxX = (viewerSize.width * (targetScale - 1f)) / 2f
+                                                        val maxY = (viewerSize.height * (targetScale - 1f)) / 2f
+                                                        val cx = viewerSize.width / 2f
+                                                        val cy = viewerSize.height / 2f
+                                                        val dx = ((cx - tap.x) * (targetScale - 1f)).coerceIn(-maxX, maxX)
+                                                        val dy = ((cy - tap.y) * (targetScale - 1f)).coerceIn(-maxY, maxY)
+                                                        zoomScale = targetScale
+                                                        panOffset = Offset(dx, dy)
+                                                    }
                                                 }
                                             }
                                         )
                                     }
-                                    .pointerInput(message.id) {
+                                    .pointerInput(message.id, supportsZoom) {
                                         awaitEachGesture {
                                             var zoom = 1f
                                             var pan = Offset.Zero
@@ -478,13 +572,13 @@ fun MediaViewerDialog(
                                                         if (zoomMotion > touchSlop || panMotion > touchSlop) {
                                                             pastTouchSlop = true
                                                             isDismissDragging = activePointers == 1 &&
-                                                                zoomScale <= 1.05f &&
+                                                                (!supportsZoom || zoomScale <= 1.05f) &&
                                                                 abs(zoomChange - 1f) < 0.02f
                                                         }
                                                     }
 
                                                     if (pastTouchSlop) {
-                                                        if (activePointers > 1 || abs(zoomChange - 1f) > 0.01f) {
+                                                        if (activePointers > 1 || (supportsZoom && abs(zoomChange - 1f) > 0.01f)) {
                                                             if (isDismissDragging) {
                                                                 isDismissDragging = false
                                                                 currentDismissOffset = Offset.Zero
@@ -502,7 +596,7 @@ fun MediaViewerDialog(
                                                                     change.consume()
                                                                 }
                                                             }
-                                                        } else {
+                                                        } else if (supportsZoom) {
                                                             if (zoomChange != 1f || panChange != Offset.Zero) {
                                                                 val newScale = (zoomScale * zoomChange).coerceIn(1f, 5f)
                                                                 if (newScale <= 1.01f) {
@@ -542,27 +636,80 @@ fun MediaViewerDialog(
                         ),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (isVideo && localFileExists) {
+                    if (isLocalVideoPlayable) {
                         val videoPath = message.localMediaPath.orEmpty()
-                        AndroidView(
-                            factory = { ctx ->
-                                VideoView(ctx).apply {
-                                    setVideoPath(videoPath)
-                                    val controller = MediaController(ctx)
-                                    controller.setAnchorView(this)
-                                    setMediaController(controller)
-                                    setOnPreparedListener { mp ->
-                                        mp.isLooping = false
-                                        start()
-                                    }
-                                }
-                            },
+                        BoxWithConstraints(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp)
-                                .heightIn(min = 240.dp, max = 520.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                        )
+                                .fillMaxSize()
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val containerW = maxWidth.coerceAtLeast(1.dp)
+                            val containerH = maxHeight.coerceAtLeast(1.dp)
+                            val containerRatio = containerW / containerH
+                            val fittedW: Dp
+                            val fittedH: Dp
+                            if (effectiveVideoRatio > containerRatio) {
+                                fittedW = containerW
+                                fittedH = (containerW / effectiveVideoRatio).coerceAtLeast(1.dp)
+                            } else {
+                                fittedH = containerH
+                                fittedW = (containerH * effectiveVideoRatio).coerceAtLeast(1.dp)
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(width = fittedW, height = fittedH)
+                                    .graphicsLayer {
+                                        scaleX = dismissScale
+                                        scaleY = dismissScale
+                                        translationX = dismissOffset.x
+                                        translationY = dismissOffset.y
+                                    }
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color.Black)
+                                    .testTag("media_viewer_video"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val fallbackPreview = videoMetadata.second ?: imageBitmap
+                                if (!isVideoPrepared && fallbackPreview != null) {
+                                    Image(
+                                        bitmap = fallbackPreview,
+                                        contentDescription = message.text,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                                AspectFitVideoPlayer(
+                                    videoPath = videoPath,
+                                    onPlayerReady = { mp ->
+                                        mediaPlayerRef = mp
+                                        videoDurationMs = runCatching { mp.duration }.getOrDefault(0).coerceAtLeast(0)
+                                        isVideoPrepared = true
+                                        isVideoPlaying = true
+                                        // Only fill ratio from MediaPlayer if retriever metadata was unavailable,
+                                        // preventing rotated portrait videos from being flipped by raw decoder dimensions.
+                                        if (videoAspectRatio <= 0f) {
+                                            val w = mp.videoWidth
+                                            val h = mp.videoHeight
+                                            if (w > 0 && h > 0) {
+                                                videoAspectRatio = w.toFloat() / h.toFloat()
+                                            }
+                                        }
+                                    },
+                                    onCompletion = {
+                                        isVideoPlaying = false
+                                        videoPositionMs = videoDurationMs
+                                    },
+                                    onReleased = {
+                                        mediaPlayerRef = null
+                                        isVideoPrepared = false
+                                        isVideoPlaying = false
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
                     } else if (isGif && localFileExists) {
                         AnimatedGifPlayer(
                             filePath = message.localMediaPath.orEmpty(),
@@ -619,6 +766,51 @@ fun MediaViewerDialog(
                     }
                 }
 
+                if (isLocalVideoPlayable) {
+                    VideoPlaybackControlsBar(
+                        isPrepared = isVideoPrepared,
+                        isPlaying = isVideoPlaying,
+                        positionMs = if (isScrubbing) (scrubFraction * videoDurationMs).toInt() else videoPositionMs,
+                        durationMs = videoDurationMs,
+                        onTogglePlayPause = {
+                            val mp = mediaPlayerRef ?: return@VideoPlaybackControlsBar
+                            runCatching {
+                                if (mp.isPlaying) {
+                                    mp.pause()
+                                    isVideoPlaying = false
+                                } else {
+                                    if (videoDurationMs > 0 && mp.currentPosition >= videoDurationMs - 150) {
+                                        mp.seekTo(0)
+                                        videoPositionMs = 0
+                                    }
+                                    mp.start()
+                                    isVideoPlaying = true
+                                }
+                            }
+                        },
+                        onSeekRelative = { deltaMs ->
+                            val mp = mediaPlayerRef ?: return@VideoPlaybackControlsBar
+                            val target = (runCatching { mp.currentPosition }.getOrDefault(videoPositionMs) + deltaMs)
+                                .coerceIn(0, videoDurationMs.coerceAtLeast(0))
+                            runCatching { mp.seekTo(target) }
+                            videoPositionMs = target
+                        },
+                        onScrubChange = { frac ->
+                            isScrubbing = true
+                            scrubFraction = frac.coerceIn(0f, 1f)
+                        },
+                        onScrubFinish = {
+                            val mp = mediaPlayerRef
+                            val target = (scrubFraction * videoDurationMs).toInt().coerceIn(0, videoDurationMs.coerceAtLeast(0))
+                            if (mp != null) {
+                                runCatching { mp.seekTo(target) }
+                            }
+                            videoPositionMs = target
+                            isScrubbing = false
+                        }
+                    )
+                }
+
                 if (message.text.isNotBlank() && message.text != "📷 Foto" && message.text != "🎬 Vídeo" && message.text != "🎞️ GIF") {
                     Surface(
                         color = Color.Black.copy(alpha = 0.55f),
@@ -635,6 +827,189 @@ fun MediaViewerDialog(
             }
         }
     }
+}
+
+@Composable
+private fun AspectFitVideoPlayer(
+    videoPath: String,
+    onPlayerReady: (MediaPlayer) -> Unit,
+    onCompletion: () -> Unit,
+    onReleased: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var activePlayer by remember(videoPath) { mutableStateOf<MediaPlayer?>(null) }
+    var activeSurface by remember(videoPath) { mutableStateOf<AndroidSurface?>(null) }
+
+    fun releaseResources() {
+        activePlayer?.let { mp ->
+            runCatching { if (mp.isPlaying) mp.stop() }
+            runCatching { mp.release() }
+        }
+        activePlayer = null
+        activeSurface?.let { surf ->
+            runCatching { surf.release() }
+        }
+        activeSurface = null
+        onReleased()
+    }
+
+    DisposableEffect(videoPath) {
+        onDispose {
+            releaseResources()
+        }
+    }
+
+    AndroidView(
+        factory = { ctx ->
+            TextureView(ctx).apply {
+                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
+                        releaseResources()
+                        val surface = AndroidSurface(surfaceTexture)
+                        val player = MediaPlayer()
+                        activeSurface = surface
+                        activePlayer = player
+                        runCatching {
+                            player.setDataSource(videoPath)
+                            player.setSurface(surface)
+                            player.isLooping = false
+                            player.setOnPreparedListener { mp ->
+                                mp.start()
+                                onPlayerReady(mp)
+                            }
+                            player.setOnCompletionListener {
+                                onCompletion()
+                            }
+                            player.setOnErrorListener { _, _, _ ->
+                                onCompletion()
+                                true
+                            }
+                            player.prepareAsync()
+                        }.onFailure {
+                            releaseResources()
+                        }
+                    }
+
+                    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) = Unit
+
+                    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                        releaseResources()
+                        return true
+                    }
+
+                    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+                }
+            }
+        },
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun VideoPlaybackControlsBar(
+    isPrepared: Boolean,
+    isPlaying: Boolean,
+    positionMs: Int,
+    durationMs: Int,
+    onTogglePlayPause: () -> Unit,
+    onSeekRelative: (deltaMs: Int) -> Unit,
+    onScrubChange: (Float) -> Unit,
+    onScrubFinish: () -> Unit
+) {
+    val safeDuration = durationMs.coerceAtLeast(1)
+    val fraction = (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color.Black.copy(alpha = 0.72f))
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = { onSeekRelative(-5_000) },
+                enabled = isPrepared,
+                modifier = Modifier.testTag("video_rewind_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Replay5,
+                    contentDescription = stringResource(R.string.cd_video_rewind),
+                    tint = Color.White,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            IconButton(
+                onClick = onTogglePlayPause,
+                enabled = isPrepared,
+                modifier = Modifier.testTag("video_play_pause_button")
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = stringResource(
+                        if (isPlaying) R.string.cd_video_pause else R.string.cd_video_play
+                    ),
+                    tint = Color.White,
+                    modifier = Modifier.size(34.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            IconButton(
+                onClick = { onSeekRelative(5_000) },
+                enabled = isPrepared,
+                modifier = Modifier.testTag("video_forward_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Forward5,
+                    contentDescription = stringResource(R.string.cd_video_forward),
+                    tint = Color.White,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = formatVideoTime(positionMs),
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White
+            )
+            Slider(
+                value = fraction,
+                onValueChange = onScrubChange,
+                onValueChangeFinished = onScrubFinish,
+                enabled = isPrepared && durationMs > 0,
+                colors = SliderDefaults.colors(
+                    thumbColor = MaterialTheme.colorScheme.primary,
+                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                    inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("video_seek_slider")
+            )
+            Text(
+                text = formatVideoTime(durationMs),
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White
+            )
+        }
+    }
+}
+
+private fun formatVideoTime(ms: Int): String {
+    val totalSec = (ms.coerceAtLeast(0)) / 1000
+    val minutes = totalSec / 60
+    val seconds = totalSec % 60
+    return String.format(Locale.US, "%02d:%02d", minutes, seconds)
 }
 
 @Composable

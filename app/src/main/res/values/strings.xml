@@ -18,4 +18,9 @@
     <string name="cd_attach_media">Adjuntar foto o vídeo</string>
     <string name="cd_chat_media_search">Buscar mensajes y archivos</string>
     <string name="cd_scroll_to_bottom">Ir a los mensajes más recientes</string>
+    <string name="cd_ad_banner">Anuncio publicitario</string>
+    <string name="cd_video_play">Reproducir vídeo</string>
+    <string name="cd_video_pause">Pausar vídeo</string>
+    <string name="cd_video_rewind">Retroceder 5 segundos</string>
+    <string name="cd_video_forward">Adelantar 5 segundos</string>
 </resources>

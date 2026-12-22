@@ -83,6 +83,9 @@ import com.example.data.model.UiState
 import com.example.llm.LlmSettingsSectionCard
 import com.example.media.ParsedWhatsAppChat
 import com.example.media.WhatsAppTxtParser
+import com.example.monetization.AdMonetizationStore
+import com.example.monetization.RemoveAdsPurchaseDialog
+import com.example.monetization.RemoveAdsSettingsCard
 import com.example.safety.AdultAgeVerificationDialog
 import com.example.safety.ReportIncidentDialog
 import com.example.safety.SafetyPrefsStore
@@ -118,8 +121,10 @@ fun CloudSettingsScreen(
     val chatsState by viewModel.chatsState.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     SafetyPrefsStore.ensureInitialized(context)
+    AdMonetizationStore.ensureInitialized(context)
     val safetySettings by SafetyPrefsStore.settings.collectAsStateWithLifecycle()
     val incidentReports by SafetyPrefsStore.reports.collectAsStateWithLifecycle()
+    val monetizationState by AdMonetizationStore.state.collectAsStateWithLifecycle()
 
     var defaultMyName by remember { mutableStateOf(profile?.defaultMyName ?: "Yo") }
     var developerEmailInput by remember { mutableStateOf(safetySettings.developerEmail) }
@@ -131,6 +136,7 @@ fun CloudSettingsScreen(
     var showReportDialog by remember { mutableStateOf(false) }
     var showWatermarkVerifierDialog by remember { mutableStateOf(false) }
     var showReportHistory by remember { mutableStateOf(false) }
+    var showRemoveAdsDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(profile?.defaultMyName) {
         profile?.defaultMyName?.let { defaultMyName = it }
@@ -636,6 +642,14 @@ fun CloudSettingsScreen(
                     }
                 }
 
+                // One-time 0,02 € Remove Ads Card
+                item {
+                    RemoveAdsSettingsCard(
+                        state = monetizationState,
+                        onRequestPurchase = { showRemoveAdsDialog = true }
+                    )
+                }
+
                 // Optional External LLM Connectivity Card
                 item {
                     LlmSettingsSectionCard(onShowMessage = onShowMessage)
@@ -1103,6 +1117,17 @@ fun CloudSettingsScreen(
     if (showWatermarkVerifierDialog) {
         ScreenshotWatermarkVerifierDialog(
             onDismiss = { showWatermarkVerifierDialog = false }
+        )
+    }
+
+    if (showRemoveAdsDialog) {
+        RemoveAdsPurchaseDialog(
+            onConfirmPurchase = {
+                showRemoveAdsDialog = false
+                AdMonetizationStore.unlockAdFreePermanently(context)
+                onShowMessage("Pago único de ${AdMonetizationStore.PRICE_LABEL_EUR} completado. Barra de anuncios desactivada para siempre.")
+            },
+            onDismiss = { showRemoveAdsDialog = false }
         )
     }
 }

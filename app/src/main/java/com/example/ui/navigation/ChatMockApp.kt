@@ -74,6 +74,10 @@ import com.example.data.local.LocalChatMockRepository
 import com.example.data.model.UiState
 import com.example.media.ScreenshotWatermarkEngine
 import com.example.media.WatermarkPayload
+import com.example.monetization.AdMonetizationStore
+import com.example.monetization.HorizontalAdBannerBar
+import com.example.monetization.MonetizationState
+import com.example.monetization.RemoveAdsPurchaseDialog
 import com.example.safety.AgeAndFictionGateDialog
 import com.example.safety.SafetyPrefsStore
 import com.example.ui.components.InWindowSheetHost
@@ -125,7 +129,10 @@ fun ChatMockApp(
 ) {
     val context = LocalContext.current
     SafetyPrefsStore.ensureInitialized(context)
+    AdMonetizationStore.ensureInitialized(context)
     val safetySettings by SafetyPrefsStore.settings.collectAsStateWithLifecycle()
+    val monetizationState by AdMonetizationStore.state.collectAsStateWithLifecycle()
+    var showRemoveAdsDialog by remember { mutableStateOf(false) }
 
     val prefs = remember(context) {
         context.applicationContext.getSharedPreferences(SESSION_PREFS_NAME, Context.MODE_PRIVATE)
@@ -214,6 +221,8 @@ fun ChatMockApp(
                                     ExternalSessionStore.save(context, updated)
                                     externalSession = updated
                                 },
+                                monetizationState = monetizationState,
+                                onRequestRemoveAds = { showRemoveAdsDialog = true },
                                 onExitGuestMode = {}
                             )
                         }
@@ -241,6 +250,8 @@ fun ChatMockApp(
                                     ExternalSessionStore.save(context, updated)
                                     externalSession = updated
                                 },
+                                monetizationState = monetizationState,
+                                onRequestRemoveAds = { showRemoveAdsDialog = true },
                                 onExitGuestMode = {
                                     isGuestMode = false
                                     pendingAutoImportConfig = null
@@ -285,6 +296,21 @@ fun ChatMockApp(
                     }
                 )
             }
+
+            if (showRemoveAdsDialog) {
+                RemoveAdsPurchaseDialog(
+                    onConfirmPurchase = {
+                        showRemoveAdsDialog = false
+                        AdMonetizationStore.unlockAdFreePermanently(context)
+                        Toast.makeText(
+                            context.applicationContext,
+                            "Pago único de ${AdMonetizationStore.PRICE_LABEL_EUR} completado. Barra de anuncios desactivada para siempre.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    },
+                    onDismiss = { showRemoveAdsDialog = false }
+                )
+            }
         }
     }
 }
@@ -311,6 +337,8 @@ private fun ChatMockWorkspaceRoot(
     onConsumeSharedIntent: () -> Unit,
     onCaptureVerifiedScreen: (screenLabel: String, chatId: String?, showFeedback: (String) -> Unit) -> Unit,
     onUpdateExternalSession: (config: ExternalSessionConfig, importImmediately: Boolean) -> Unit,
+    monetizationState: MonetizationState,
+    onRequestRemoveAds: () -> Unit,
     onExitGuestMode: () -> Unit
 ) {
     val context = LocalContext.current
@@ -412,33 +440,40 @@ private fun ChatMockWorkspaceRoot(
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 bottomBar = {
                     if (showBottomOrRail && !useNavRail) {
-                        NavigationBar {
-                            topTabs.forEach { tab ->
-                                val selected = currentDestination?.hierarchy?.any { it.route == tab.route } == true
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = {
-                                        if (tab.route == ROUTE_CHATS && selected) {
-                                            scrollChatsToTopSignal++
-                                        } else {
-                                            navController.navigate(tab.route) {
-                                                popUpTo(navController.graph.findStartDestination().id) {
-                                                    saveState = true
-                                                }
-                                                launchSingleTop = true
-                                                restoreState = true
-                                            }
-                                        }
-                                    },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                            contentDescription = tab.label
-                                        )
-                                    },
-                                    label = { Text(tab.label) },
-                                    modifier = Modifier.testTag(tab.testTag)
+                        androidx.compose.foundation.layout.Column {
+                            if (AdMonetizationStore.shouldShowBanner(monetizationState)) {
+                                HorizontalAdBannerBar(
+                                    onRequestRemoveAds = onRequestRemoveAds
                                 )
+                            }
+                            NavigationBar {
+                                topTabs.forEach { tab ->
+                                    val selected = currentDestination?.hierarchy?.any { it.route == tab.route } == true
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = {
+                                            if (tab.route == ROUTE_CHATS && selected) {
+                                                scrollChatsToTopSignal++
+                                            } else {
+                                                navController.navigate(tab.route) {
+                                                    popUpTo(navController.graph.findStartDestination().id) {
+                                                        saveState = true
+                                                    }
+                                                    launchSingleTop = true
+                                                    restoreState = true
+                                                }
+                                            }
+                                        },
+                                        icon = {
+                                            Icon(
+                                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                contentDescription = tab.label
+                                            )
+                                        },
+                                        label = { Text(tab.label) },
+                                        modifier = Modifier.testTag(tab.testTag)
+                                    )
+                                }
                             }
                         }
                     }
@@ -481,15 +516,16 @@ private fun ChatMockWorkspaceRoot(
                         }
                     }
 
-                    NavHost(
-                        navController = navController,
-                        startDestination = ROUTE_CHATS,
-                        enterTransition = { EnterTransition.None },
-                        exitTransition = { ExitTransition.None },
-                        popEnterTransition = { EnterTransition.None },
-                        popExitTransition = { ExitTransition.None },
-                        modifier = Modifier.weight(1f)
-                    ) {
+                    androidx.compose.foundation.layout.Column(modifier = Modifier.weight(1f)) {
+                        NavHost(
+                            navController = navController,
+                            startDestination = ROUTE_CHATS,
+                            enterTransition = { EnterTransition.None },
+                            exitTransition = { ExitTransition.None },
+                            popEnterTransition = { EnterTransition.None },
+                            popExitTransition = { ExitTransition.None },
+                            modifier = Modifier.weight(1f)
+                        ) {
                         composable(ROUTE_CHATS) {
                             ChatsListScreen(
                                 viewModel = homeViewModel,
@@ -575,6 +611,12 @@ private fun ChatMockWorkspaceRoot(
                                         delaySeconds = 0
                                     )
                                 }
+                            )
+                        }
+                        }
+                        if (useNavRail && showBottomOrRail && AdMonetizationStore.shouldShowBanner(monetizationState)) {
+                            HorizontalAdBannerBar(
+                                onRequestRemoveAds = onRequestRemoveAds
                             )
                         }
                     }

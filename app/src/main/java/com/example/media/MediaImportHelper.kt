@@ -91,6 +91,60 @@ object MediaImportHelper {
         }
     }
 
+    /**
+     * Computes the true display aspect ratio (width / height) of a video accounting for
+     * metadata rotation (90 or 270 degrees swap width and height).
+     */
+    fun computeDisplayAspectRatio(rawWidth: Int, rawHeight: Int, rotationDegrees: Int): Float? {
+        if (rawWidth <= 0 || rawHeight <= 0) return null
+        val normalizedRotation = ((rotationDegrees % 360) + 360) % 360
+        val swapsDimensions = normalizedRotation == 90 || normalizedRotation == 270
+        val displayW = if (swapsDimensions) rawHeight else rawWidth
+        val displayH = if (swapsDimensions) rawWidth else rawHeight
+        return (displayW.toFloat() / displayH.toFloat()).takeIf { it.isFinite() && it > 0f }
+    }
+
+    /**
+     * Clamps media bubble aspect ratio so portrait videos stay tall and landscape videos stay wide
+     * without becoming extreme slivers inside chat bubbles.
+     */
+    fun computeMediaBubbleAspectRatio(width: Int, height: Int): Float {
+        if (width <= 0 || height <= 0) return 4f / 3f
+        val raw = width.toFloat() / height.toFloat()
+        if (!raw.isFinite() || raw <= 0f) return 4f / 3f
+        return raw.coerceIn(0.56f, 1.78f)
+    }
+
+    /**
+     * Reads the display aspect ratio and an optional preview frame for a local video file.
+     */
+    suspend fun readVideoDisplayMetadata(path: String?): Pair<Float?, ImageBitmap?> = withContext(Dispatchers.IO) {
+        if (path.isNullOrBlank()) return@withContext (null to null)
+        val file = File(path)
+        if (!file.exists()) return@withContext (null to null)
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(file.absolutePath)
+            val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val metaRatio = computeDisplayAspectRatio(rawW, rawH, rot)
+            val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.frameAtTime
+            val frameRatio = frame?.let { computeDisplayAspectRatio(it.width, it.height, 0) }
+            // Prefer the decoded frame ratio when available since Android returns it already rotated.
+            val finalRatio = frameRatio ?: metaRatio
+            finalRatio to frame?.asImageBitmap()
+        } catch (_: Exception) {
+            null to null
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     fun extractContactPhotoBase64(
         context: Context,
         contactUri: Uri,
