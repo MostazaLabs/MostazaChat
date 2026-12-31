@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Call
@@ -483,6 +485,7 @@ private fun ChatMockWorkspaceRoot(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
+                        .consumeWindowInsets(innerPadding)
                 ) {
                     if (showBottomOrRail && useNavRail) {
                         NavigationRail {
@@ -616,7 +619,8 @@ private fun ChatMockWorkspaceRoot(
                         }
                         if (useNavRail && showBottomOrRail && AdMonetizationStore.shouldShowBanner(monetizationState)) {
                             HorizontalAdBannerBar(
-                                onRequestRemoveAds = onRequestRemoveAds
+                                onRequestRemoveAds = onRequestRemoveAds,
+                                modifier = Modifier.navigationBarsPadding()
                             )
                         }
                     }
